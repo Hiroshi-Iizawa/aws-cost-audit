@@ -1,6 +1,6 @@
 {
   "name": "aws-cost-audit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "100% ReadOnly CLI that audits your AWS account in ~30 seconds and surfaces concrete monthly cost savings.",
   "type": "module",
   "bin": {
