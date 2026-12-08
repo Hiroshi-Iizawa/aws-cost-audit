@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { anonymizeReport } from './anonymize.js';
-import { isHighFrequencySchedule } from './auditors/eventbridge.js';
+import {
+  estimateNonProdEventBridgeSavings,
+  isHighFrequencySchedule,
+} from './auditors/eventbridge.js';
 import { formatMarkdown, formatTerminal, sortFindings } from './formatters.js';
 import type { AuditReport } from './types.js';
 import { isNonProdName } from './types.js';
@@ -14,13 +17,18 @@ describe('isNonProdName', () => {
   });
 });
 
-describe('isHighFrequencySchedule', () => {
+describe('isHighFrequencySchedule & estimateNonProdEventBridgeSavings', () => {
   it('detects 1-2 minute rate and per-minute cron schedules', () => {
     expect(isHighFrequencySchedule('rate(1 minute)')).toBe(true);
     expect(isHighFrequencySchedule('rate(2 minutes)')).toBe(true);
     expect(isHighFrequencySchedule('cron(* * * * ? *)')).toBe(true);
     expect(isHighFrequencySchedule('rate(5 minutes)')).toBe(false);
     expect(isHighFrequencySchedule('cron(0 3 * * ? *)')).toBe(false);
+  });
+
+  it('estimates conservative downstream EventBridge savings', () => {
+    expect(estimateNonProdEventBridgeSavings(2)).toEqual({ minUsd: 2, maxUsd: 10 });
+    expect(estimateNonProdEventBridgeSavings(10)).toEqual({ minUsd: 10, maxUsd: 110 });
   });
 });
 

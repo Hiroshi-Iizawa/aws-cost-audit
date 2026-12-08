@@ -1,5 +1,9 @@
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch';
 import {
+  CostExplorerClient,
+  GetReservationCoverageCommand,
+} from '@aws-sdk/client-cost-explorer';
+import {
   DescribeDBClustersCommand,
   DescribeDBInstancesCommand,
   DescribeReservedDBInstancesCommand,
@@ -35,6 +39,32 @@ function estimateMonthlyOnDemand(instanceClass: string, multiAz: boolean): numbe
   return Math.round(hourly * 730 * (multiAz ? 2 : 1));
 }
 
+async function getRdsRiCoveragePercent(baseConfig: AwsClientConfig): Promise<number | undefined> {
+  try {
+    const ce = new CostExplorerClient({ ...baseConfig, region: 'us-east-1' });
+    const now = new Date();
+    const end = now.toISOString().slice(0, 10);
+    const startDate = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const res = await ce.send(
+      new GetReservationCoverageCommand({
+        TimePeriod: { Start: startDate, End: end },
+        Filter: {
+          Dimensions: {
+            Key: 'SERVICE',
+            Values: ['Amazon Relational Database Service'],
+          },
+        },
+      })
+    );
+    const pctStr = res.Total?.CoverageHours?.CoverageHoursPercentage;
+    if (!pctStr) return undefined;
+    const pct = Number(pctStr);
+    return Number.isFinite(pct) ? pct : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runRdsAudit(baseConfig: AwsClientConfig): Promise<AuditModuleResult> {
   const start = Date.now();
   const rds = new RDSClient(baseConfig);
@@ -42,10 +72,11 @@ export async function runRdsAudit(baseConfig: AwsClientConfig): Promise<AuditMod
   const findings: Finding[] = [];
 
   try {
-    const [clustersRes, instancesRes, reservedRes] = await Promise.all([
+    const [clustersRes, instancesRes, reservedRes, ceRiCoveragePct] = await Promise.all([
       rds.send(new DescribeDBClustersCommand({})),
       rds.send(new DescribeDBInstancesCommand({})),
       rds.send(new DescribeReservedDBInstancesCommand({})),
+      getRdsRiCoveragePercent(baseConfig),
     ]);
 
     const now = new Date();
@@ -119,7 +150,12 @@ export async function runRdsAudit(baseConfig: AwsClientConfig): Promise<AuditMod
       uncoveredByClass.set(cls, list);
     }
 
+    // Skip RI finding if Cost Explorer already reports >=80% RDS RI coverage
+    // (covers RIs purchased in an AWS Organizations payer/management account).
+    const coveredByOrgRi = ceRiCoveragePct !== undefined && ceRiCoveragePct >= 80;
+
     for (const [cls, instances] of uncoveredByClass.entries()) {
+      if (coveredByOrgRi) continue;
       const reservedCount = activeReservedByClass.get(cls) ?? 0;
       const unreservedCount = Math.max(0, instances.length - reservedCount);
       if (unreservedCount === 0) continue;
@@ -130,6 +166,10 @@ export async function runRdsAudit(baseConfig: AwsClientConfig): Promise<AuditMod
       // 1-Year No-Upfront RI saves ~30-38% on RDS/Aurora
       const minSave = Math.round(totalMonthly * 0.28);
       const maxSave = Math.round(totalMonthly * 0.38);
+      const coverageNote =
+        ceRiCoveragePct !== undefined
+          ? ` 7d RDS RI coverage=${ceRiCoveragePct.toFixed(1)}%.`
+          : ' (Note: if RIs are purchased in an AWS Organizations payer account, verify coverage there.)';
 
       findings.push({
         id: `rds-ri-opportunity-${cls}`,
@@ -137,7 +177,7 @@ export async function runRdsAudit(baseConfig: AwsClientConfig): Promise<AuditMod
         severity: minSave >= 80 ? 'high' : 'medium',
         resource: instances.map((i) => i.id).join(', '),
         title: `${unreservedCount}x ${cls} running On-Demand without active RDS Reserved Instance`,
-        detail: `Found ${instances.length} available production-like ${cls} instance(s) vs ${reservedCount} active RI(s). Est. On-Demand ~$${totalMonthly}/mo.`,
+        detail: `Found ${instances.length} available production-like ${cls} instance(s) vs ${reservedCount} active local RI(s). Est. On-Demand ~$${totalMonthly}/mo.${coverageNote}`,
         recommendation: `Purchase 1-Year No-Upfront Reserved Instance(s) for steady-state ${cls} workloads (~30-38% savings).`,
         estimatedMonthlySavings: { minUsd: minSave, maxUsd: maxSave },
       });

@@ -13,6 +13,18 @@ export function isHighFrequencySchedule(expr?: string): boolean {
   return false;
 }
 
+export function estimateNonProdEventBridgeSavings(ruleCount: number): {
+  minUsd: number;
+  maxUsd: number;
+} {
+  // EventBridge rule invocations themselves are negligible; real savings come from
+  // downstream Lambda compute + CloudWatch Logs ingestion (~$1-$5/rule/mo) plus
+  // avoiding non-prod DB (e.g., Aurora Serverless v2) idle wakeups (~$50-$80/mo non-linear).
+  const minUsd = ruleCount * 1;
+  const maxUsd = ruleCount * 5 + (ruleCount >= 3 ? 60 : 0);
+  return { minUsd, maxUsd };
+}
+
 export async function runEventBridgeAudit(
   baseConfig: AwsClientConfig
 ): Promise<AuditModuleResult> {
@@ -44,19 +56,16 @@ export async function runEventBridgeAudit(
     }
 
     if (highFreqNonProd.length > 0) {
-      // Each 1-min schedule in non-prod wakes Lambda/DB/CloudWatch ~43,200 times/mo.
-      // Relaxing to 5-min cuts invocations by 80% (~$10-$20/rule/mo incl. DB ACU + logs + Lambda).
-      const minUsd = highFreqNonProd.length * 10;
-      const maxUsd = highFreqNonProd.length * 20;
+      const { minUsd, maxUsd } = estimateNonProdEventBridgeSavings(highFreqNonProd.length);
       findings.push({
         id: 'eventbridge-nonprod-high-freq',
         audit: 'eventbridge',
         severity: highFreqNonProd.length >= 3 ? 'high' : 'medium',
         resource: highFreqNonProd.map((r) => r.Name ?? 'unknown').join(', '),
         title: `${highFreqNonProd.length} enabled high-frequency EventBridge schedule(s) in non-prod`,
-        detail: `Rules running every 1-2 minutes (${highFreqNonProd.map((r) => `${r.Name} [${r.ScheduleExpression}]`).join('; ')}) trigger ~43k/mo Lambda + DB wakeups each.`,
+        detail: `EventBridge itself is cheap, but ${highFreqNonProd.length} rule(s) running every 1-2 minutes (~${(highFreqNonProd.length * 43200).toLocaleString('en-US')} triggers/mo) drive downstream Lambda compute, CloudWatch Logs ingestion, and prevent non-prod DBs (e.g. Aurora Serverless v2) from scaling down idle. Rules: ${highFreqNonProd.map((r) => `${r.Name} [${r.ScheduleExpression}]`).join('; ')}.`,
         recommendation:
-          'Relax non-prod schedules from rate(1 minute) to rate(5 minutes) or rate(10 minutes) to cut invocations & Aurora wakeups by 80%+.',
+          'Relax non-prod schedules from rate(1 minute) to rate(5 minutes) or rate(10 minutes) to cut downstream Lambda/Logs/DB wakeups by 80%+.',
         estimatedMonthlySavings: { minUsd, maxUsd },
       });
     }
