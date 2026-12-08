@@ -12,13 +12,24 @@
     "dist",
     "iam-readonly-policy.json",
     "README.md",
+    "README.ja.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "tsup",
     "dev": "tsx src/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "author": "Hiroshi Iizawa",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hiroshi-Iizawa/aws-cost-audit.git"
+  },
+  "homepage": "https://github.com/Hiroshi-Iizawa/aws-cost-audit#readme",
+  "bugs": {
+    "url": "https://github.com/Hiroshi-Iizawa/aws-cost-audit/issues"
   },
   "keywords": [
     "aws",
